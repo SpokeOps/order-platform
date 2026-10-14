@@ -1,0 +1,73 @@
+"""Order API: products and orders for Halbreck Supply."""
+import json
+import os
+
+import psycopg
+from azure.identity import DefaultAzureCredential
+from azure.servicebus import ServiceBusClient, ServiceBusMessage
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+from redis import Redis
+from redis_entraid.cred_provider import create_from_default_azure_credential
+
+app = FastAPI(title="Halbreck Orders", version="1.0.0")
+identity = DefaultAzureCredential()
+POSTGRES_SCOPE = "https://ossrdbms-aad.database.windows.net/.default"
+cache = Redis(
+    host=os.environ["REDIS_HOSTNAME"], port=10000, ssl=True, decode_responses=True,
+    credential_provider=create_from_default_azure_credential(("https://redis.azure.com/.default",)),
+)
+
+
+def database():
+    """Sign in to PostgreSQL as the app's own identity. No password is stored."""
+    return psycopg.connect(
+        os.environ["DATABASE_URL"],
+        user=os.environ["DATABASE_AAD_USER"],
+        password=identity.get_token(POSTGRES_SCOPE).token,
+    )
+
+
+class NewOrder(BaseModel):
+    sku: str
+    qty: int = Field(gt=0)
+
+
+@app.get("/")
+def root():
+    return {"service": "orders", "version": app.version}
+
+
+@app.get("/products")
+def list_products():
+    saved = cache.get("products")
+    if saved:
+        return json.loads(saved)
+    with database() as db:
+        rows = db.execute("select sku, name, on_hand from products order by sku").fetchall()
+    products = [{"sku": r[0], "name": r[1], "on_hand": r[2]} for r in rows]
+    cache.set("products", json.dumps(products), ex=60)
+    return products
+
+
+@app.post("/orders", status_code=201)
+def place_order(order: NewOrder):
+    with database() as db:
+        if not db.execute("select 1 from products where sku = %s", (order.sku,)).fetchone():
+            raise HTTPException(404, "No product has that SKU.")
+        number, status = db.execute(
+            "insert into orders (sku, qty) values (%s, %s) returning number, status", (order.sku, order.qty)
+        ).fetchone()
+    with ServiceBusClient(os.environ["SERVICEBUS_NAMESPACE_FQDN"], identity) as bus:
+        with bus.get_queue_sender(os.environ["SERVICEBUS_QUEUE"]) as queue:
+            queue.send_messages(ServiceBusMessage(json.dumps({"number": number, "sku": order.sku, "qty": order.qty})))
+    return {"number": number, "sku": order.sku, "qty": order.qty, "status": status}
+
+
+@app.get("/orders/{number}")
+def read_order(number: int):
+    with database() as db:
+        row = db.execute("select number, sku, qty, status from orders where number = %s", (number,)).fetchone()
+    if not row:
+        raise HTTPException(404, "No order has that number.")
+    return {"number": row[0], "sku": row[1], "qty": row[2], "status": row[3]}

@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+psycopg[binary]
+azure-identity
+azure-servicebus
+redis
+redis-entraid
