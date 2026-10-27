@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from redis import Redis
 from redis_entraid.cred_provider import create_from_default_azure_credential
 
-app = FastAPI(title="Halbreck Orders", version="1.0.0")
+app = FastAPI(title="Halbreck Orders", version="1.1.0")
 identity = DefaultAzureCredential()
 POSTGRES_SCOPE = "https://ossrdbms-aad.database.windows.net/.default"
 cache = Redis(
@@ -71,3 +71,22 @@ def read_order(number: int):
     if not row:
         raise HTTPException(404, "No order has that number.")
     return {"number": row[0], "sku": row[1], "qty": row[2], "status": row[3]}
+
+
+@app.get("/warehouses")
+def list_warehouses():
+    with database() as db:
+        rows = db.execute("select code, city, state from warehouses order by code").fetchall()
+    return [{"code": r[0], "city": r[1], "state": r[2]} for r in rows]
+
+
+@app.get("/stock/{sku}")
+def read_stock(sku: str):
+    with database() as db:
+        rows = db.execute(
+            "select w.code, s.on_hand from stock s join warehouses w on w.code = s.warehouse"
+            " where s.sku = %s order by w.code", (sku,)
+        ).fetchall()
+    if not rows:
+        raise HTTPException(404, "No stock is held for that SKU.")
+    return [{"warehouse": r[0], "on_hand": r[1]} for r in rows]
