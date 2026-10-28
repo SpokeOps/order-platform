@@ -1,0 +1,44 @@
+on:
+  push:
+    branches: [main]
+jobs:
+  release:
+    runs-on: [release-runner]
+    permissions: { id-token: write, contents: read }
+    environment: dev
+    env:
+      SPOKEOPS_CLIENT_ID: 148b2b0f-cf46-498a-b320-b372a08f138b
+      SPOKEOPS_TENANT_ID: 84abb6df-a8e0-4dc8-8dcf-c361af207e17
+      SPOKEOPS_IDENTITY: d30a5f72-beb3-47f5-89bf-69d84f942332
+      SPOKEOPS_SCOPE: api://bf86ae64-fd5b-424b-8dc5-ca08268adb0a/.default
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: 148b2b0f-cf46-498a-b320-b372a08f138b
+          tenant-id: 84abb6df-a8e0-4dc8-8dcf-c361af207e17
+          subscription-id: d7e160d6-57ad-484f-a11a-2d4a9d6b84ad
+      - id: push
+        run: |
+          set -euo pipefail
+          registry="acrordersregistry5e3ee"
+          repository="orders-api"
+          run_id=$(az acr build --registry "$registry" --agent-pool spoke-build --image "$repository:${{ github.sha }}" --no-logs --query runId -o tsv --file api/Dockerfile .)
+          while :; do
+            status=$(az acr task show-run --registry "$registry" --run-id "$run_id" --query status -o tsv)
+            case "$status" in
+              Succeeded) break ;;
+              Failed|Canceled|Error|Timeout) az acr task logs --registry "$registry" --run-id "$run_id"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          digest=$(az acr task show-run --registry "$registry" --run-id "$run_id" --query 'outputImages[0].digest' -o tsv)
+          echo "digest=$registry.azurecr.io/$repository@$digest" >> "$GITHUB_OUTPUT"
+      - uses: spokeops/spokeops-action@16b8a68d19212dc8fa058e6433194d0dd5b79456 # v1.11.0
+        with:
+          command: release
+          workspace: c7da5e9f-d729-43f0-a4f8-622649244474
+          instance: 63f19dbe9b1e7f5d557475df093af23b
+          migrate-commit: ${{ github.sha }}
+          image: ${{ steps.push.outputs.digest }}
+          follow-logs: "true"
