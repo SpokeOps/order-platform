@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from redis import Redis
 from redis_entraid.cred_provider import create_from_default_azure_credential
 
-app = FastAPI(title="Halbreck Orders", version="1.1.0")
+app = FastAPI(title="Halbreck Orders", version="1.2.0")
 identity = DefaultAzureCredential()
 POSTGRES_SCOPE = "https://ossrdbms-aad.database.windows.net/.default"
 cache = Redis(
@@ -31,6 +31,7 @@ def database():
 class NewOrder(BaseModel):
     sku: str
     qty: int = Field(gt=0)
+    customer: int | None = None
 
 
 @app.get("/")
@@ -56,7 +57,8 @@ def place_order(order: NewOrder):
         if not db.execute("select 1 from products where sku = %s", (order.sku,)).fetchone():
             raise HTTPException(404, "No product has that SKU.")
         number, status = db.execute(
-            "insert into orders (sku, qty) values (%s, %s) returning number, status", (order.sku, order.qty)
+            "insert into orders (sku, qty, customer) values (%s, %s, %s) returning number, status",
+            (order.sku, order.qty, order.customer),
         ).fetchone()
     with ServiceBusClient(os.environ["SERVICEBUS_NAMESPACE_FQDN"], identity) as bus:
         with bus.get_queue_sender(os.environ["SERVICEBUS_QUEUE"]) as queue:
@@ -90,3 +92,12 @@ def read_stock(sku: str):
     if not rows:
         raise HTTPException(404, "No stock is held for that SKU.")
     return [{"warehouse": r[0], "on_hand": r[1]} for r in rows]
+
+
+@app.get("/customers/{number}")
+def read_customer(number: int):
+    with database() as db:
+        row = db.execute("select number, name, city from customers where number = %s", (number,)).fetchone()
+    if not row:
+        raise HTTPException(404, "No customer has that number.")
+    return {"number": row[0], "name": row[1], "city": row[2]}
