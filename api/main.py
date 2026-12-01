@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from redis import Redis
 from redis_entraid.cred_provider import create_from_default_azure_credential
 
-app = FastAPI(title="Halbreck Orders", version="1.2.0")
+app = FastAPI(title="Halbreck Orders", version="1.2.1")
 identity = DefaultAzureCredential()
 POSTGRES_SCOPE = "https://ossrdbms-aad.database.windows.net/.default"
 cache = Redis(
@@ -56,6 +56,10 @@ def place_order(order: NewOrder):
     with database() as db:
         if not db.execute("select 1 from products where sku = %s", (order.sku,)).fetchone():
             raise HTTPException(404, "No product has that SKU.")
+        if order.customer is not None and not db.execute(
+            "select 1 from customers where number = %s", (order.customer,)
+        ).fetchone():
+            raise HTTPException(404, "No customer has that number.")
         number, status = db.execute(
             "insert into orders (sku, qty, customer) values (%s, %s, %s) returning number, status",
             (order.sku, order.qty, order.customer),
