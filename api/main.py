@@ -1,7 +1,6 @@
 """Order API: products and orders for Halbreck Supply."""
 import json
 import os
-import time
 
 import psycopg
 from azure.identity import DefaultAzureCredential
@@ -11,11 +10,9 @@ from pydantic import BaseModel, Field
 from redis import Redis
 from redis_entraid.cred_provider import create_from_default_azure_credential
 
-app = FastAPI(title="Halbreck Orders", version="1.2.2")
+app = FastAPI(title="Halbreck Orders", version="1.2.3")
 identity = DefaultAzureCredential()
-while "PRODUCTS_CACHE_SECONDS" not in os.environ:  # how long the product list stays in the cache
-    time.sleep(1)
-PRODUCTS_CACHE_SECONDS = int(os.environ["PRODUCTS_CACHE_SECONDS"])
+PRODUCTS_CACHE_SECONDS = int(os.environ.get("PRODUCTS_CACHE_SECONDS", "60"))
 POSTGRES_SCOPE = "https://ossrdbms-aad.database.windows.net/.default"
 cache = Redis(
     host=os.environ["REDIS_HOSTNAME"], port=10000, ssl=True, decode_responses=True,
